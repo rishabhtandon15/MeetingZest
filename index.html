@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IntelliConf</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            text-align: center;
+            margin: 0;
+            padding: 0;
+            background-color: #000000;
+            -webkit-text-fill-color: rgb(255, 255, 255);
+        }
+
+        h1 {
+            margin: 20px 0;
+        }
+
+        video {
+            width: 400px;
+            height: 300px;
+            border: 1px solid #3a09ac;
+            margin: 10px;
+        }
+
+        #video-container {
+            display: flex;
+            justify-content: center;
+            gap: 20px;
+        }
+
+        #room-info {
+            margin: 10px;
+            font-size: 1.2em;
+        }
+
+        #share-url {
+            margin: 20px 0;
+        -webkit-text-fill-color: #000000;
+        }
+
+        #share-url input {
+            width: 300px;
+            padding: 10px;
+            font-size: 1em;
+            border: 1px solid #26199f;
+            border-radius: 5px;
+        }
+
+        #copy-btn {
+            padding: 10px 20px;
+            font-size: 1em;
+            margin-left: 10px;
+            cursor: pointer;
+            border: none;
+            background-color: #007bff;
+            color: rgb(255, 255, 255);
+            border-radius: 5px;
+        }
+
+        #copy-btn:hover {
+            background-color: #0056b3;
+        }
+
+        #controls {
+            margin: 20px;
+        }
+
+        #controls button {
+            padding: 10px 20px;
+            font-size: 1em;
+            margin: 5px;
+            cursor: pointer;
+            border: none;
+            background-color: #28a745;
+            color: white;
+            border-radius: 5px;
+        }
+
+        #controls button:hover {
+            background-color: #218838;
+        }
+    </style>
+</head>
+<body>
+    <h1>IntelliConf</h1>
+
+    <div id="room-info"></div>
+
+    <div id="share-url">
+        <label for="share-link">Share this URL with others to join:</label><br>
+        <input type="text" id="share-link" readonly>
+        <button id="copy-btn">Copy</button>
+    </div>
+
+    <div id="video-container">
+        <video id="localVideo" autoplay muted></video>
+        <video id="remoteVideo" autoplay></video>
+    </div>
+
+    <div id="controls">
+        <button id="toggleVideo">Toggle Video</button>
+        <button id="toggleAudio">Toggle Audio</button>
+    </div>
+
+    <script>
+        const urlParams = new URLSearchParams(window.location.search);
+        const roomID = urlParams.get('room') || prompt('Enter a room ID to join:') || 'defaultRoom';
+        const signalingServer = `ws://localhost:8080?room=${roomID}`;
+        const signalingSocket = new WebSocket(signalingServer);
+
+        document.getElementById('room-info').innerText = `Room ID: ${roomID}`;
+
+        // Generate and display the sharing URL
+        const shareURL = `${window.location.origin}${window.location.pathname}?room=${roomID}`;
+        const shareLinkInput = document.getElementById('share-link');
+        shareLinkInput.value = shareURL;
+
+        // Copy button functionality
+        document.getElementById('copy-btn').addEventListener('click', () => {
+            shareLinkInput.select();
+            shareLinkInput.setSelectionRange(0, 99999); // For mobile compatibility
+            navigator.clipboard.writeText(shareLinkInput.value)
+                .then(() => alert('URL copied to clipboard!'))
+                .catch(err => console.error('Failed to copy URL:', err));
+        });
+
+        const localVideo = document.getElementById('localVideo');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const configuration = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+        const peerConnections = {};
+        //const peerConnection = new RTCPeerConnection(configuration);
+
+        let localStream;
+
+        // Get user media (access camera and microphone)
+        navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+            .then(stream => {
+                localStream = stream;
+                localVideo.srcObject = stream;
+                stream.getTracks().forEach(track => peerConnection.addTrack(track, stream));
+            })
+            .catch(error => console.error('Error accessing media:', error));
+
+        // Toggle Video
+        document.getElementById('toggleVideo').addEventListener('click', () => {
+            const videoTrack = localStream.getVideoTracks()[0];
+            //Adding it if does not work will delete it
+            if (videoTrack){
+            videoTrack.enabled = !videoTrack.enabled;
+            console.log('Video ' + (videoTrack.enabled ? 'enabled' : 'disabled'));
+        }
+        });
+
+        // Toggle Audio
+        document.getElementById('toggleAudio').addEventListener('click', () => {
+            if(audioTrack){
+                audioTrack.enabled=!audioTrack.enabled;
+                console.log('Audio ' + (audioTrack.enabled ? 'enabled' : 'disabled'));
+            }
+            const audioTrack = localStream.getAudioTracks()[0];
+            audioTrack.enabled = !audioTrack.enabled;
+            console.log('Audio ' + (audioTrack.enabled ? 'enabled' : 'disabled'));
+        });
+
+        // Handle ICE candidates
+        peerConnection.onicecandidate = event => {
+            if (event.candidate) {
+                signalingSocket.send(JSON.stringify({
+                    type: 'candidate',
+                    candidate: event.candidate
+                }));
+            }
+        };
+
+        // Handle remote track
+        peerConnection.ontrack = event => {
+            remoteVideo.srcObject = event.streams[0];
+        };
+
+        // Handle signaling server messages
+        signalingSocket.onmessage = async event => {
+            const message = JSON.parse(event.data);
+
+            if (message.type === 'offer') {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(message));
+                const answer = await peerConnection.createAnswer();
+                await peerConnection.setLocalDescription(answer);
+                signalingSocket.send(JSON.stringify({
+                    type: 'answer',
+                    sdp: answer.sdp
+                }));
+            } else if (message.type === 'answer') {
+                await peerConnection.setRemoteDescription(new RTCSessionDescription(message));
+            } else if (message.type === 'candidate') {
+                await peerConnection.addIceCandidate(new RTCIceCandidate(message.candidate));
+            } else {
+                console.warn('Unexpected message type:', message.type);
+            }
+        };
+
+        signalingSocket.onopen = () => console.log(`Connected to signaling server for room: ${roomID}`);
+        signalingSocket.onerror = error => console.error('Signaling server error:', error);
+        signalingSocket.onclose = () => console.log('Disconnected from signaling server');
+    </script>
+</body>
+</html>
+
